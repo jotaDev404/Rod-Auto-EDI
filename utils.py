@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import shutil
 import sys
+from threading import Lock
 
 import config
 
@@ -189,7 +190,7 @@ def extrair_data_do_zip(nome_arquivo: str):
     nome = Path(nome_arquivo).name
 
     padrao = re.search(
-        r"(?<!\d)(\d{2})(\d{2})(\d{4})(\d{6})",
+        r"(?<!\d)(\d{2})(\d{2})(\d{4})(\d{6})(?!\d)",
         nome,
     )
 
@@ -203,6 +204,30 @@ def extrair_data_do_zip(nome_arquivo: str):
 
     except ValueError:
         return None
+
+
+def extrair_edi_do_zip(nome_arquivo: str, edis_conhecidos=None):
+    """Descobre o EDI pelo nome do ZIP.
+
+    Exemplo: rod_ssw2911_2349_25082026143015.zip -> "2349".
+
+    Só considera os EDIs informados (para não confundir outros números
+    do nome, como o código 2911 do relatório). Retorna None se nenhum
+    EDI conhecido aparecer no nome.
+    """
+
+    nome = Path(nome_arquivo).name
+
+    if edis_conhecidos is None:
+        edis_conhecidos = EDIS
+
+    for edi in edis_conhecidos:
+        edi = str(edi)
+
+        if f"_{edi}_" in nome or f"_{edi}." in nome:
+            return edi
+
+    return None
 
 
 # =========================================================
@@ -289,10 +314,51 @@ def gce_existe(edi: str, data: date) -> bool:
 # PRE-CHECK WHIRLPOOL
 # =========================================================
 
+# Durante o pré-check, a mesma pasta de EDI é consultada uma vez por
+# data. Sem cache, para 60 dias, a pasta seria lida 60 vezes pela rede.
+# A chave é (edi, ano, mês) porque a pasta da Whirlpool é mensal.
+_CACHE_WHIRLPOOL = {}
+_CACHE_WHIRLPOOL_ATIVO = False
+_CACHE_WHIRLPOOL_LOCK = Lock()
+
+
+def _datas_zip_whirlpool(edi: str, data: date):
+    """Retorna o conjunto de datas dos ZIPs de uma pasta mensal de EDI."""
+
+    chave = (str(edi), data.year, data.month)
+
+    with _CACHE_WHIRLPOOL_LOCK:
+        if chave in _CACHE_WHIRLPOOL:
+            return _CACHE_WHIRLPOOL[chave]
+
+        datas = set()
+        pasta = caminho_whirlpool(edi, data)
+
+        if pasta.is_dir():
+            for arquivo in pasta.glob("*.zip"):
+
+                if not arquivo.is_file():
+                    continue
+
+                data_zip = extrair_data_do_zip(arquivo.name)
+
+                if data_zip is None:
+                    print(f"[AVISO] ZIP com nome fora do padrão: {arquivo}")
+                    continue
+
+                datas.add(data_zip)
+
+        _CACHE_WHIRLPOOL[chave] = datas
+        return datas
+
+
 def whirlpool_zip_da_data_existe(edi: str, data: date) -> bool:
     """Verifica se já existe algum ZIP daquela DATA dentro da pasta
     do EDI. O código do nome do ZIP é ignorado.
     """
+
+    if _CACHE_WHIRLPOOL_ATIVO:
+        return data in _datas_zip_whirlpool(edi, data)
 
     pasta = caminho_whirlpool(edi, data)
 
@@ -367,45 +433,62 @@ def calcular_faltantes(edis, datas, workers=None):
     feitos = 0
 
     # O progresso usa \r e escreve só no console: assim o arquivo de
-    # log não fica cheio de linhas reescritas.
-    console = sys.__stdout__ or sys.stdout
+    # log não fica cheio de linhas reescritas. Sem console (Agendador de
+    # Tarefas), o progresso é simplesmente omitido.
+    console = sys.__stdout__
 
-    with ThreadPoolExecutor(max_workers=workers) as executor:
+    # O cache da Whirlpool só vale durante o pré-check; ao copiar, a
+    # pasta pode ter mudado e o cache daria resultado desatualizado.
+    global _CACHE_WHIRLPOOL_ATIVO, _CACHE_WHIRLPOOL
 
-        futuros = {
-            executor.submit(data_ja_processada, edi, data): (edi, data)
-            for edi, data in pares
-        }
+    with _CACHE_WHIRLPOOL_LOCK:
+        _CACHE_WHIRLPOOL.clear()
+        _CACHE_WHIRLPOOL_ATIVO = True
 
-        for futuro in as_completed(futuros):
+    try:
 
-            edi, data = futuros[futuro]
-            feitos += 1
+        with ThreadPoolExecutor(max_workers=workers) as executor:
 
-            try:
-                processada = futuro.result()
+            futuros = {
+                executor.submit(data_ja_processada, edi, data): (edi, data)
+                for edi, data in pares
+            }
 
-            except Exception as erro:
-                print()
-                print(
-                    f"[AVISO] Falha ao verificar "
-                    f"EDI {edi} {data.strftime('%d/%m/%Y')}: "
-                    f"{repr(erro)}"
-                )
-                processada = False
+            for futuro in as_completed(futuros):
 
-            if not processada:
-                faltantes[edi].append(data)
+                edi, data = futuros[futuro]
+                feitos += 1
 
-            print(
-                f"\r[PRÉ-CHECK] {feitos}/{total} "
-                f"({feitos * 100 // total}%) | "
-                f"EDI {edi} | "
-                f"{data.strftime('%d/%m/%Y')}   ",
-                end="",
-                flush=True,
-                file=console,
-            )
+                try:
+                    processada = futuro.result()
+
+                except Exception as erro:
+                    print()
+                    print(
+                        f"[AVISO] Falha ao verificar "
+                        f"EDI {edi} {data.strftime('%d/%m/%Y')}: "
+                        f"{repr(erro)}"
+                    )
+                    processada = False
+
+                if not processada:
+                    faltantes[edi].append(data)
+
+                if console is not None:
+                    print(
+                        f"\r[PRÉ-CHECK] {feitos}/{total} "
+                        f"({feitos * 100 // total}%) | "
+                        f"EDI {edi} | "
+                        f"{data.strftime('%d/%m/%Y')}   ",
+                        end="",
+                        flush=True,
+                        file=console,
+                    )
+
+    finally:
+        with _CACHE_WHIRLPOOL_LOCK:
+            _CACHE_WHIRLPOOL_ATIVO = False
+            _CACHE_WHIRLPOOL.clear()
 
     print()
 
@@ -511,6 +594,17 @@ def copiar_seguro(origem: Path, destino_arquivo: Path) -> bool:
 
     try:
         shutil.copy2(origem, temporario)
+
+        # Confere o tamanho antes de publicar o arquivo: uma cópia
+        # truncada pela rede não pode parecer um ZIP válido.
+        if temporario.stat().st_size != origem.stat().st_size:
+            print(
+                f"[ERRO] Cópia incompleta de {origem.name} "
+                "(tamanho diferente do original)."
+            )
+            temporario.unlink()
+            return False
+
         os.replace(temporario, destino_arquivo)
         return True
 

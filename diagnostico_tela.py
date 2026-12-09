@@ -103,7 +103,15 @@ def main():
             except Exception as erro:
                 print(f"Falha ao abrir {canal!r}: {erro!r}")
                 print("Tentando Chromium bundled...")
-                opcoes["user_data_dir"] = str(config.PERFIL_NAVEGADOR)
+
+                # Volta para o perfil sem sufixo de canal (o perfil de
+                # um navegador não é reaproveitado por outro).
+                if args.perfil == "producao":
+                    perfil = config.PERFIL_NAVEGADOR
+                else:
+                    perfil = config.BASE_DIR / ".chrome_ssw_diagnostico"
+
+                opcoes["user_data_dir"] = str(perfil)
                 context = playwright.chromium.launch_persistent_context(**opcoes)
         else:
             context = playwright.chromium.launch_persistent_context(**opcoes)

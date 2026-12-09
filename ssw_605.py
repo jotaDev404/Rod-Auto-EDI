@@ -11,6 +11,7 @@ from dotenv import load_dotenv
 from playwright.sync_api import sync_playwright
 
 import config
+from utils import extrair_data_do_zip, extrair_edi_do_zip
 
 
 def normalizar(texto: str) -> str:
@@ -867,10 +868,34 @@ class SSW605:
 
             contador += 1
 
+    def _dados_do_arquivo(self, caminho: Path):
+        """Descobre EDI e data pelo nome do ZIP.
+
+        O nome traz os dois (ex.: rod_ssw2911_2349_25082026143015.zip),
+        então ele é a fonte mais confiável. Se algo não for reconhecido,
+        usa os dados da consulta atual como reserva.
+        """
+
+        edi = extrair_edi_do_zip(caminho.name) or str(self.edi_atual)
+        data = extrair_data_do_zip(caminho.name) or self.data_atual
+
+        return edi, data
+
     def _registrar_download(self, caminho: Path):
+        edi, data = self._dados_do_arquivo(caminho)
+
+        if edi != str(self.edi_atual) or data != self.data_atual:
+            print(
+                "[ATENÇÃO] O ZIP corresponde a EDI "
+                f"{edi} | {data.strftime('%d/%m/%Y')}, mas a consulta "
+                f"atual era EDI {self.edi_atual} | "
+                f"{self.data_atual.strftime('%d/%m/%Y')}. "
+                "O metadata usará os dados do próprio arquivo."
+            )
+
         registro = {
-            "edi": str(self.edi_atual),
-            "data": self.data_atual.isoformat(),
+            "edi": edi,
+            "data": data.isoformat(),
             "arquivo": caminho.name,
         }
 
@@ -881,10 +906,43 @@ class SSW605:
 
         print(
             "[META] Associado:"
-            f" EDI {self.edi_atual}"
-            f" | {self.data_atual.strftime('%d/%m/%Y')}"
+            f" EDI {edi} | {data.strftime('%d/%m/%Y')}"
             f" | {caminho.name}"
         )
+
+    def _drenar_download_pendente(self):
+        """Salva um download que chegou depois do fim da consulta anterior.
+
+        Sem isso, o objeto Download seria descartado na próxima consulta
+        e o arquivo (já baixado) se perderia.
+        """
+
+        if self.download_pendente is None:
+            return
+
+        download = self.download_pendente
+        self.download_pendente = None
+
+        print(
+            "[SSW 605] Download atrasado da consulta anterior "
+            "detectado; salvando antes de seguir."
+        )
+
+        resultado = self._salvar_download(download)
+
+        if resultado is None:
+            return
+
+        if resultado.get("status") == "download":
+            print(
+                "[SSW 605] Download atrasado salvo:",
+                Path(resultado["arquivo"]).name,
+            )
+        else:
+            print(
+                "[SSW 605] Não foi possível salvar o download atrasado:",
+                resultado.get("mensagem"),
+            )
 
     def _salvar_download(self, download):
         try:
@@ -1098,6 +1156,26 @@ class SSW605:
                 resultado = self._salvar_download(download)
 
                 if resultado is not None:
+
+                    # Um ZIP atrasado de outra consulta foi salvo e
+                    # registrado com os dados do próprio nome; este não
+                    # é o resultado que estamos esperando.
+                    if resultado.get("status") == "download":
+                        arquivo = Path(resultado["arquivo"])
+                        edi_zip, data_zip = self._dados_do_arquivo(arquivo)
+
+                        if (
+                            edi_zip != str(self.edi_atual)
+                            or data_zip != self.data_atual
+                        ):
+                            print(
+                                "[SSW 605] Download salvo, mas pertence a "
+                                f"EDI {edi_zip} | "
+                                f"{data_zip.strftime('%d/%m/%Y')}; "
+                                "continuando a esperar a consulta atual."
+                            )
+                            continue
+
                     return resultado
 
             # 3. Mensagem de "sem dados" ou de erro.
@@ -1126,6 +1204,16 @@ class SSW605:
     # =========================================================
 
     def gerar_dia(self, edi: str, data: date) -> dict:
+        # Antes de mexer em qualquer coisa, resolve um download que
+        # tenha chegado atrasado da consulta anterior.
+        try:
+            self._drenar_download_pendente()
+        except Exception as erro:
+            print(
+                "[SSW 605] Falha ao salvar download atrasado:",
+                repr(erro),
+            )
+
         self._garantir_pagina_605()
         self._garantir_frame_605()
 

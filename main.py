@@ -370,8 +370,11 @@ def consultar_com_retry(ssw, edi, data):
 
         status = resultado["status"]
 
-        # "erro_download" com "canceled" é falha transitória do SSW.
-        retentar = status == "timeout" or (
+        # Falhas transitórias que valem uma nova tentativa:
+        #  - timeout: o SSW não respondeu a tempo;
+        #  - erro_download com "canceled": ZIP grande cancelado;
+        #  - pagina_fechada: a próxima tentativa reabre a tela 605.
+        retentar = status in ("timeout", "pagina_fechada") or (
             status == "erro_download"
             and "canceled" in str(resultado.get("mensagem", "")).lower()
         )
@@ -380,11 +383,12 @@ def consultar_com_retry(ssw, edi, data):
             return resultado
 
         if tentativa < tentativas:
-            motivo = (
-                "Sem resposta"
-                if status == "timeout"
-                else "Download cancelado"
-            )
+            motivos = {
+                "timeout": "Sem resposta",
+                "pagina_fechada": "Tela 605 fechada",
+                "erro_download": "Download cancelado",
+            }
+            motivo = motivos.get(status, "Falha transitória")
             print(
                 f"[RETRY] {motivo} (tentativa {tentativa}/"
                 f"{tentativas}); repetindo a consulta..."
@@ -559,7 +563,7 @@ def copiar_downloads():
         }
 
 
-def mostrar_resumo(falhas, envio, duracao) -> int:
+def mostrar_resumo(falhas, envio, duracao, interrompido=False) -> int:
     """Imprime o resumo final e devolve o código de saída."""
 
     print()
@@ -581,17 +585,33 @@ def mostrar_resumo(falhas, envio, duracao) -> int:
             quando = data.strftime("%d/%m/%Y") if data else "-"
             print(f"  - EDI {edi or '-'} | {quando} | {motivo}")
 
+    if interrompido:
+        print()
+        print(
+            "ATENÇÃO: a execução foi interrompida. As consultas que "
+            "ainda não tinham sido feitas NÃO foram realizadas."
+        )
+
     total_erros = envio.get("erros", 0) + len(falhas)
 
     print()
 
-    if total_erros == 0:
+    if total_erros == 0 and not interrompido:
         print("TODOS OS ARQUIVOS FORAM GUARDADOS CORRETAMENTE.")
         print("As datas sem dados também foram marcadas corretamente.")
         return 0
 
     print("ATENÇÃO: a execução terminou com pendências.")
-    print(f"Total de problemas: {total_erros}")
+
+    if total_erros:
+        print(f"Total de problemas: {total_erros}")
+
+    if interrompido:
+        print(
+            "A execução foi interrompida antes do fim; rode novamente "
+            "para concluir as consultas restantes."
+        )
+
     print(
         "Confira as mensagens acima antes de considerar "
         "a execução concluída."
@@ -658,6 +678,7 @@ def main(argv=None) -> int:
         "ignorados": 0,
         "erros": 0,
     }
+    interrompido = False
 
     try:
         falhas = executar_ssw(
@@ -668,6 +689,7 @@ def main(argv=None) -> int:
     except KeyboardInterrupt:
         print()
         print("[STOP] Execução interrompida pelo usuário.")
+        interrompido = True
 
     except Exception as erro:
         print()
@@ -681,6 +703,7 @@ def main(argv=None) -> int:
         falhas,
         envio,
         time.time() - inicio,
+        interrompido=interrompido,
     )
 
     pausar()

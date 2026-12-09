@@ -11,7 +11,9 @@ from pathlib import Path
 # =========================================================
 
 # Pasta onde o navegador salva os ZIPs baixados do SSW.
-DOWNLOADS_DIR = Path(r"C:\Users\Rodobras\Downloads")
+# Path.home() funciona para qualquer usuário do Windows (e evita um
+# caminho fixo com o nome de uma pessoa no código publicado).
+DOWNLOADS_DIR = Path.home() / "Downloads"
 
 # Pasta do projeto (funciona mesmo se o script for chamado de outro diretório).
 BASE_DIR = Path(__file__).resolve().parent

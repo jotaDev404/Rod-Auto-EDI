@@ -149,6 +149,10 @@ class SSWLogin:
             except Exception as erro:
                 print(f"[LOGIN] Falha ao abrir {NAVEGADOR!r}: {erro!r}")
                 print("[LOGIN] Tentando Chromium bundled...")
+
+                # O perfil criado pelo Chrome/Edge não é reaproveitado
+                # pelo Chromium bundled (isso pode causar tela branca).
+                opcoes["user_data_dir"] = str(PERFIL)
                 self.context = (
                     self.playwright.chromium.launch_persistent_context(
                         **opcoes
