@@ -685,6 +685,83 @@ def marcar_sem_dados(edi: str, data: date, mensagem: str = ""):
 # ENVIAR DOWNLOADS
 # =========================================================
 
+def _enviar_registro(downloads: Path, registro) -> str:
+    """Processa um registro do metadata.
+
+    Retorna "copiado", "ignorado" ou "erro".
+    """
+
+    try:
+        edi = str(registro["edi"])
+        data = date.fromisoformat(registro["data"])
+        nome_arquivo = registro["arquivo"]
+
+    except (KeyError, TypeError, ValueError):
+        print("[ERRO] Registro inválido no metadata:", registro)
+        return "erro"
+
+    origem = downloads / nome_arquivo
+
+    # -----------------------------------------------------
+    # O destino é conferido ANTES do arquivo local.
+    #
+    # Se a data já está processada na rede, um ZIP local ausente
+    # (porque já foi copiado e apagado de Downloads) NÃO é erro:
+    # é só um registro antigo do metadata.
+    # -----------------------------------------------------
+
+    if edi in EDIS_WHIRLPOOL:
+
+        if whirlpool_zip_da_data_existe(edi, data):
+            print(
+                f"[SKIP] Whirlpool EDI {edi} "
+                f"{data.strftime('%d/%m/%Y')} "
+                f"já possui ZIP dessa data."
+            )
+            return "ignorado"
+
+        destino = caminho_whirlpool(edi, data)
+        destino_arquivo = destino / nome_arquivo
+        rotulo = "Whirlpool"
+
+        if destino_arquivo.exists():
+            print(f"[SKIP] Arquivo já existe: {destino_arquivo}")
+            return "ignorado"
+
+    else:
+
+        destino = caminho_gce(edi, data)
+        destino_arquivo = destino / nome_arquivo
+        rotulo = "GCE"
+
+        # Pasta com conteúdo = já processada.
+        if pasta_tem_conteudo(destino):
+            print(
+                f"[SKIP] GCE | EDI {edi} | "
+                f"{data.strftime('%d/%m/%Y')} "
+                f"-> pasta DIA já tem conteúdo."
+            )
+            return "ignorado"
+
+    # Só exige o arquivo local quando ainda há o que copiar.
+    if not origem.is_file():
+        print(f"[ERRO] Arquivo não encontrado: {nome_arquivo}")
+        return "erro"
+
+    destino.mkdir(parents=True, exist_ok=True)
+
+    print(
+        f"[COPY] {rotulo} | EDI {edi} | "
+        f"{data.strftime('%d/%m/%Y')}"
+    )
+    print(f"       {nome_arquivo}")
+
+    if copiar_seguro(origem, destino_arquivo):
+        return "copiado"
+
+    return "erro"
+
+
 def enviar_downloads(downloads_dir, metadata_file) -> dict:
     """Copia somente os arquivos registrados no metadata.
 
@@ -709,9 +786,11 @@ def enviar_downloads(downloads_dir, metadata_file) -> dict:
             "erros": 0,
         }
 
-    copiados = 0
-    ignorados = 0
-    erros = 0
+    contagem = {
+        "copiado": 0,
+        "ignorado": 0,
+        "erro": 0,
+    }
 
     print()
     print("=" * 72)
@@ -720,91 +799,31 @@ def enviar_downloads(downloads_dir, metadata_file) -> dict:
 
     for registro in registros:
 
+        # Uma falha em um registro (rede caindo, pasta inacessível)
+        # não pode impedir a cópia dos demais.
         try:
-            edi = str(registro["edi"])
-            data = date.fromisoformat(registro["data"])
-            nome_arquivo = registro["arquivo"]
+            resultado = _enviar_registro(downloads, registro)
 
-        except (KeyError, TypeError, ValueError):
-            print("[ERRO] Registro inválido no metadata:", registro)
-            erros += 1
-            continue
+        except Exception as erro:
+            print(
+                "[ERRO] Falha ao processar registro:",
+                registro,
+                repr(erro),
+            )
+            resultado = "erro"
 
-        origem = downloads / nome_arquivo
-
-        # -----------------------------------------------------
-        # O destino é conferido ANTES do arquivo local.
-        #
-        # Se a data já está processada na rede, um ZIP local ausente
-        # (porque já foi copiado e apagado de Downloads) NÃO é erro:
-        # é só um registro antigo do metadata.
-        # -----------------------------------------------------
-
-        if edi in EDIS_WHIRLPOOL:
-
-            if whirlpool_zip_da_data_existe(edi, data):
-                print(
-                    f"[SKIP] Whirlpool EDI {edi} "
-                    f"{data.strftime('%d/%m/%Y')} "
-                    f"já possui ZIP dessa data."
-                )
-                ignorados += 1
-                continue
-
-            destino = caminho_whirlpool(edi, data)
-            destino_arquivo = destino / nome_arquivo
-            rotulo = "Whirlpool"
-
-            if destino_arquivo.exists():
-                print(f"[SKIP] Arquivo já existe: {destino_arquivo}")
-                ignorados += 1
-                continue
-
-        else:
-
-            destino = caminho_gce(edi, data)
-            destino_arquivo = destino / nome_arquivo
-            rotulo = "GCE"
-
-            # Pasta com conteúdo = já processada.
-            if pasta_tem_conteudo(destino):
-                print(
-                    f"[SKIP] GCE | EDI {edi} | "
-                    f"{data.strftime('%d/%m/%Y')} "
-                    f"-> pasta DIA já tem conteúdo."
-                )
-                ignorados += 1
-                continue
-
-        # Só exige o arquivo local quando ainda há o que copiar.
-        if not origem.is_file():
-            print(f"[ERRO] Arquivo não encontrado: {nome_arquivo}")
-            erros += 1
-            continue
-
-        destino.mkdir(parents=True, exist_ok=True)
-
-        print(
-            f"[COPY] {rotulo} | EDI {edi} | "
-            f"{data.strftime('%d/%m/%Y')}"
-        )
-        print(f"       {nome_arquivo}")
-
-        if copiar_seguro(origem, destino_arquivo):
-            copiados += 1
-        else:
-            erros += 1
+        contagem[resultado] = contagem.get(resultado, 0) + 1
 
     print()
-    print(f"Copiados: {copiados}")
-    print(f"Ignorados: {ignorados}")
-    print(f"Erros: {erros}")
+    print(f"Copiados: {contagem['copiado']}")
+    print(f"Ignorados: {contagem['ignorado']}")
+    print(f"Erros: {contagem['erro']}")
     print("=" * 72)
 
     return {
-        "copiados": copiados,
-        "ignorados": ignorados,
-        "erros": erros,
+        "copiados": contagem["copiado"],
+        "ignorados": contagem["ignorado"],
+        "erros": contagem["erro"],
     }
 
 

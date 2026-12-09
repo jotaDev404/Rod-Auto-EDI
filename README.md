@@ -115,6 +115,9 @@ Os demais ajustes ficam em `config.py`:
 | `TIMEOUT_RESULTADO` | espera pelo resultado de cada consulta |
 | `TIMEOUT_RESULTADO_RETRY` | espera nas repetições (ZIPs grandes demoram a começar) |
 | `TENTATIVAS_POR_CONSULTA` | repetições em timeout/download cancelado |
+| `ESPERA_ENTRE_TENTATIVAS` | pausa entre tentativas normais |
+| `ESPERA_RECONEXAO_SEGUNDOS` | pausa maior quando a falha parece ser de Wi-Fi/internet |
+| `LIMITE_FALHAS_REDE` | falhas de rede seguidas antes de parar a execução |
 | `WORKERS_PRECHECK` | paralelismo do pré-check na rede |
 
 ## Como usar
@@ -201,6 +204,23 @@ processada. O tamanho copiado também é conferido antes da publicação.
 Se um ZIP registrado já não existe mais em `Downloads` (porque a data
 já foi copiada e o arquivo foi limpo), ele aparece como **ignorado**, não
 como erro: o destino na rede é conferido antes do arquivo local.
+
+## Queda de rede / Wi-Fi
+
+Se a conexão cair durante a execução:
+
+- erros de conexão são repetidos com uma pausa maior
+  (`ESPERA_RECONEXAO_SEGUNDOS`), dando tempo para a rede voltar;
+- se a tela 605 perder os campos por causa de uma página de erro do
+  navegador, ela é recarregada automaticamente;
+- após `LIMITE_FALHAS_REDE` consultas seguidas sem conexão, o programa
+  para de tentar e marca o restante como pendência, em vez de perder
+  minutos repetindo consultas sem internet;
+- os ZIPs já baixados continuam registrados no metadata e são copiados
+  na execução seguinte, mesmo que a rede caia na etapa final.
+
+Nada precisa ser refeito à mão: basta rodar o mesmo comando de novo — o
+pré-check ignora o que já foi concluído e tenta só o que falta.
 
 ## CAPTCHA, AWS WAF e tela branca
 

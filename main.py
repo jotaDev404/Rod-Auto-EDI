@@ -14,7 +14,7 @@ from datetime import date, timedelta
 from pathlib import Path
 
 import config
-from ssw_605 import SSW605
+from ssw_605 import SSW605, eh_erro_de_rede
 from utils import (
     EDIS,
     calcular_faltantes,
@@ -354,10 +354,15 @@ def mostrar_consultas(consultas):
 # =========================================================
 
 def consultar_com_retry(ssw, edi, data):
-    """Repete timeout e download cancelado.
+    """Repete falhas transitórias de uma consulta.
 
-    ZIPs grandes (EDI 1772 passa de 150 MB) podem ser cancelados pelo
-    servidor após vários minutos. Uma nova consulta costuma funcionar.
+    - timeout do SSW;
+    - download cancelado no meio (ZIP grande);
+    - tela 605 fechada;
+    - exceção do navegador, inclusive queda de Wi-Fi/internet.
+
+    Falhas de rede esperam mais antes de repetir, dando tempo para a
+    conexão voltar.
     """
 
     tentativas = max(1, config.TENTATIVAS_POR_CONSULTA)
@@ -374,15 +379,32 @@ def consultar_com_retry(ssw, edi, data):
             else config.TIMEOUT_RESULTADO_RETRY
         )
 
-        resultado = ssw.gerar_dia(edi, data, timeout=timeout)
+        try:
+            resultado = ssw.gerar_dia(edi, data, timeout=timeout)
+
+        except Exception as erro:
+            # Não deixa a exceção derrubar a consulta: vira um
+            # resultado que o retry (e o resumo) sabem tratar.
+            resultado = {
+                "status": "excecao",
+                "mensagem": repr(erro),
+                "arquivo": None,
+                "rede": eh_erro_de_rede(erro),
+            }
 
         status = resultado["status"]
+        falha_rede = status == "excecao" and resultado.get("rede")
 
         # Falhas transitórias que valem uma nova tentativa:
         #  - timeout: o SSW não respondeu a tempo;
         #  - erro_download com "canceled": ZIP grande cancelado;
-        #  - pagina_fechada: a próxima tentativa reabre a tela 605.
-        retentar = status in ("timeout", "pagina_fechada") or (
+        #  - pagina_fechada: a próxima tentativa reabre a tela 605;
+        #  - excecao: erro do navegador (rede, frame, aba fechada).
+        retentar = status in (
+            "timeout",
+            "pagina_fechada",
+            "excecao",
+        ) or (
             status == "erro_download"
             and "canceled" in str(resultado.get("mensagem", "")).lower()
         )
@@ -391,19 +413,34 @@ def consultar_com_retry(ssw, edi, data):
             return resultado
 
         if tentativa < tentativas:
+
             motivos = {
                 "timeout": "Sem resposta",
                 "pagina_fechada": "Tela 605 fechada",
                 "erro_download": "Download cancelado",
+                "excecao": (
+                    "Falha de conexão"
+                    if falha_rede
+                    else "Erro na consulta"
+                ),
             }
             motivo = motivos.get(status, "Falha transitória")
-            print(
-                f"[RETRY] {motivo} (tentativa {tentativa}/"
-                f"{tentativas}); repetindo a consulta..."
-            )
 
-            # Pequena pausa para o SSW terminar o processamento anterior.
-            time.sleep(3)
+            if falha_rede:
+                pausa = config.ESPERA_RECONEXAO_SEGUNDOS
+                print(
+                    f"[RETRY] {motivo} (tentativa {tentativa}/"
+                    f"{tentativas}); verifique o Wi-Fi. "
+                    f"Aguardando {pausa}s..."
+                )
+            else:
+                pausa = config.ESPERA_ENTRE_TENTATIVAS
+                print(
+                    f"[RETRY] {motivo} (tentativa {tentativa}/"
+                    f"{tentativas}); repetindo a consulta..."
+                )
+
+            time.sleep(pausa)
 
     return resultado
 
@@ -433,110 +470,157 @@ def executar_ssw(consultas, headless=config.HEADLESS):
         ssw.abrir()
         ssw.acessar_ssw()
 
-        total = sum(len(lista) for lista in consultas.values())
-        contador = 0
+        tarefas = [
+            (edi, data)
+            for edi, lista_datas in consultas.items()
+            for data in lista_datas
+        ]
+
+        total = len(tarefas)
         inicio = time.time()
+        falhas_rede_seguidas = 0
 
         print()
         print("=" * 72)
         print(f"INICIANDO SSW - {total} CONSULTA(S)")
         print("=" * 72)
 
-        for edi, lista_datas in consultas.items():
-            for data in lista_datas:
+        for indice, (edi, data) in enumerate(tarefas):
 
-                contador += 1
-                inicio_consulta = time.time()
+            contador = indice + 1
+            inicio_consulta = time.time()
 
-                print()
-                print("-" * 72)
-                print(
-                    f"[{contador}/{total}] "
-                    f"EDI {edi} | {data.strftime('%d/%m/%Y')}"
-                )
-                print("-" * 72)
+            print()
+            print("-" * 72)
+            print(
+                f"[{contador}/{total}] "
+                f"EDI {edi} | {data.strftime('%d/%m/%Y')}"
+            )
+            print("-" * 72)
 
-                try:
-                    resultado = consultar_com_retry(ssw, edi, data)
+            try:
+                resultado = consultar_com_retry(ssw, edi, data)
 
-                except Exception as erro:
-                    print("[ERRO] Consulta falhou:", repr(erro))
-                    falhas.append((edi, data, f"exceção: {erro!r}"))
-                    resultado = None
+            except Exception as erro:
+                print("[ERRO] Consulta falhou:", repr(erro))
+                falhas.append((edi, data, f"exceção: {erro!r}"))
+                resultado = None
 
-                if resultado is not None:
-                    status = resultado["status"]
+            falha_de_rede = False
 
-                    if status == "download":
-                        nome = Path(
-                            resultado.get("arquivo") or ""
-                        ).name
-                        print(f"[OK] ZIP baixado: {nome}")
+            if resultado is not None:
+                status = resultado["status"]
 
-                    elif status == "sem_dados":
-                        try:
-                            marcar_sem_dados(
-                                edi,
-                                data,
-                                resultado.get("mensagem", ""),
-                            )
-                        except Exception as erro:
-                            print(
-                                "[ERRO] Não foi possível marcar "
-                                "a data como sem dados:",
-                                repr(erro),
-                            )
-                            falhas.append(
-                                (edi, data, f"marcação falhou: {erro!r}")
-                            )
+                if status == "download":
+                    nome = Path(
+                        resultado.get("arquivo") or ""
+                    ).name
+                    print(f"[OK] ZIP baixado: {nome}")
 
-                    elif status == "timeout":
-                        print(
-                            "[TIMEOUT] Não foi possível confirmar "
-                            "o resultado."
+                elif status == "sem_dados":
+                    try:
+                        marcar_sem_dados(
+                            edi,
+                            data,
+                            resultado.get("mensagem", ""),
                         )
-                        falhas.append((edi, data, "timeout"))
-
-                    elif status == "erro_dialogo":
+                    except Exception as erro:
                         print(
-                            "[ERRO SSW]",
-                            resultado.get("mensagem") or "(sem texto)",
+                            "[ERRO] Não foi possível marcar "
+                            "a data como sem dados:",
+                            repr(erro),
                         )
+                        falhas.append(
+                            (edi, data, f"marcação falhou: {erro!r}")
+                        )
+
+                elif status == "timeout":
+                    print(
+                        "[TIMEOUT] Não foi possível confirmar "
+                        "o resultado."
+                    )
+                    falhas.append((edi, data, "timeout"))
+
+                elif status == "erro_dialogo":
+                    print(
+                        "[ERRO SSW]",
+                        resultado.get("mensagem") or "(sem texto)",
+                    )
+                    falhas.append(
+                        (
+                            edi,
+                            data,
+                            "mensagem de erro do SSW: "
+                            f"{resultado.get('mensagem') or '(sem texto)'}",
+                        )
+                    )
+
+                elif status == "pagina_fechada":
+                    print(
+                        "[ERRO] A tela 605 foi fechada; "
+                        "a próxima consulta tenta reabrir."
+                    )
+                    falhas.append(
+                        (edi, data, "a tela 605 foi fechada")
+                    )
+
+                elif status == "excecao":
+                    falha_de_rede = bool(resultado.get("rede"))
+                    print(
+                        "[ERRO] Consulta falhou:",
+                        resultado.get("mensagem"),
+                    )
+                    falhas.append(
+                        (
+                            edi,
+                            data,
+                            f"exceção: {resultado.get('mensagem')}",
+                        )
+                    )
+
+                else:
+                    print(
+                        "[ERRO] Falha no download:",
+                        resultado.get("mensagem") or status,
+                    )
+                    falhas.append(
+                        (
+                            edi,
+                            data,
+                            f"download: {resultado.get('mensagem') or status}",
+                        )
+                    )
+
+            print(
+                f"[TEMPO] consulta {time.time() - inicio_consulta:.1f}s"
+                f" | decorrido {formatar_duracao(time.time() - inicio)}"
+            )
+
+            falhas_rede_seguidas = (
+                falhas_rede_seguidas + 1 if falha_de_rede else 0
+            )
+
+            if falhas_rede_seguidas >= config.LIMITE_FALHAS_REDE:
+                restantes = tarefas[indice + 1:]
+
+                if restantes:
+                    print()
+                    print(
+                        f"[REDE] {falhas_rede_seguidas} falhas de conexão "
+                        "seguidas. Interrompendo para não repetir "
+                        "consultas sem internet."
+                    )
+
+                    for edi_restante, data_restante in restantes:
                         falhas.append(
                             (
-                                edi,
-                                data,
-                                "mensagem de erro do SSW: "
-                                f"{resultado.get('mensagem') or '(sem texto)'}",
+                                edi_restante,
+                                data_restante,
+                                "rede indisponível (não executada)",
                             )
                         )
 
-                    elif status == "pagina_fechada":
-                        print(
-                            "[ERRO] A tela 605 foi fechada; "
-                            "a próxima consulta tenta reabrir."
-                        )
-                        falhas.append(
-                            (edi, data, "a tela 605 foi fechada")
-                        )
-
-                    else:
-                        print(
-                            "[ERRO] Falha no download:",
-                            resultado.get("mensagem") or status,
-                        )
-                        falhas.append(
-                            (
-                                edi,
-                                data,
-                                f"download: {resultado.get('mensagem') or status}",
-                            )
-                        )
-
-                print(
-                    f"[TEMPO] consulta {time.time() - inicio_consulta:.1f}s"
-                    f" | decorrido {formatar_duracao(time.time() - inicio)}"
-                )
+                break
 
     finally:
         if ssw is not None:
@@ -554,6 +638,20 @@ def copiar_downloads():
     print("=" * 72)
     print("ETAPA FINAL - CÓPIA DOS ZIPs")
     print("=" * 72)
+
+    # Se a rede caiu (Wi-Fi/P:), nem tenta copiar: os ZIPs continuam
+    # registrados no metadata e são recuperados na próxima execução.
+    if not verificar_raizes():
+        print()
+        print(
+            "[ERRO] Rede indisponível: os ZIPs baixados ficam "
+            "registrados para a próxima execução."
+        )
+        return {
+            "copiados": 0,
+            "ignorados": 0,
+            "erros": 1,
+        }
 
     try:
         return enviar_downloads(
@@ -620,6 +718,10 @@ def mostrar_resumo(falhas, envio, duracao, interrompido=False) -> int:
             "para concluir as consultas restantes."
         )
 
+    print(
+        "Rode o mesmo comando novamente: o pré-check pula o que já "
+        "está pronto e tenta somente o que falta."
+    )
     print(
         "Confira as mensagens acima antes de considerar "
         "a execução concluída."

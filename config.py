@@ -99,6 +99,18 @@ TENTATIVAS_POR_CONSULTA = 3
 # Quantas verificações de pré-check em paralelo na unidade P:.
 WORKERS_PRECHECK = 8
 
+# Pausa entre tentativas normais (timeout do SSW, download cancelado).
+ESPERA_ENTRE_TENTATIVAS = 5
+
+# Pausa maior quando a falha parece ser de conexão (Wi-Fi/internet).
+# Dá tempo para a rede voltar antes de repetir a consulta.
+ESPERA_RECONEXAO_SEGUNDOS = 30
+
+# Depois de quantas consultas seguidas com falha de rede o programa
+# para de tentar e deixa o restante como pendência (evita perder
+# minutos repetindo consultas sem internet).
+LIMITE_FALHAS_REDE = 2
+
 # =========================================================
 # LOGIN / TELA BRANCA
 # =========================================================

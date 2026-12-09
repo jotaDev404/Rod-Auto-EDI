@@ -30,6 +30,34 @@ def contem_alguma(texto: str, termos) -> bool:
     return any(termo in texto for termo in termos)
 
 
+# Trechos que aparecem quando o navegador perde a conexão (Wi-Fi,
+# internet, DNS). Usados só para decidir a mensagem e a pausa maior.
+SINAIS_REDE = (
+    "err_internet_disconnected",
+    "err_connection",
+    "err_name_not_resolved",
+    "err_network_changed",
+    "err_address_unreachable",
+    "err_timed_out",
+    "net::err",
+    "econnreset",
+    "econnaborted",
+    "connection reset",
+    "connection aborted",
+    "connection closed",
+    "target page, context or browser has been closed",
+    "page crashed",
+    "download.save_as: canceled",
+)
+
+
+def eh_erro_de_rede(erro) -> bool:
+    """True quando a mensagem do erro indica perda de conexão."""
+
+    texto = f"{erro!r} {erro}".lower()
+    return any(sinal in texto for sinal in SINAIS_REDE)
+
+
 class SSW605:
 
     URL_LOGIN = config.SSW_URL_LOGIN
@@ -732,24 +760,56 @@ class SSW605:
             "com os campos EDI/DATA da 605."
         )
 
+    def _frame_605_tem_campos(self) -> bool:
+        if self.frame_605 is None:
+            return False
+
+        try:
+            return (
+                self.frame_605.locator(self.SEL_EDI).count() > 0
+                and self.frame_605.locator(self.SEL_DATA).count() > 0
+            )
+
+        except Exception:
+            return False
+
     def _garantir_frame_605(self):
         if self.pagina_605 is None or self.pagina_605.is_closed():
             raise RuntimeError("A tela 605 não está aberta.")
 
-        if self.frame_605 is not None:
-            try:
-                if (
-                    self.frame_605.locator(self.SEL_EDI).count() > 0
-                    and self.frame_605.locator(self.SEL_DATA).count() > 0
-                ):
-                    return
-
-            except Exception:
-                pass
+        if self._frame_605_tem_campos():
+            return
 
         print("[SSW 605] Relocalizando frame...")
         self.frame_605 = None
-        self._localizar_frame_605()
+
+        try:
+            self._localizar_frame_605()
+            return
+
+        except RuntimeError as erro:
+            # Uma queda de rede pode deixar a aba numa página de erro
+            # do próprio navegador (sem os campos). Recarregar a 605
+            # costuma recuperar a tela quando a conexão volta.
+            print(
+                "[SSW 605] Campos não encontrados; "
+                "recarregando a tela 605..."
+            )
+
+            try:
+                self.pagina_605.reload(
+                    wait_until="domcontentloaded",
+                    timeout=30000,
+                )
+            except Exception as erro_reload:
+                print(
+                    "[SSW 605] Falha ao recarregar a tela 605:",
+                    repr(erro_reload),
+                )
+                raise erro
+
+            self.frame_605 = None
+            self._localizar_frame_605()
 
     # =========================================================
     # PREENCHER E EXECUTAR
