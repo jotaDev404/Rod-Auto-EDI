@@ -366,7 +366,15 @@ def consultar_com_retry(ssw, edi, data):
 
     for tentativa in range(1, tentativas + 1):
 
-        resultado = ssw.gerar_dia(edi, data)
+        # A primeira tentativa usa o tempo normal; as repetições
+        # esperam mais, porque o ZIP grande pode demorar a começar.
+        timeout = (
+            None
+            if tentativa == 1
+            else config.TIMEOUT_RESULTADO_RETRY
+        )
+
+        resultado = ssw.gerar_dia(edi, data, timeout=timeout)
 
         status = resultado["status"]
 

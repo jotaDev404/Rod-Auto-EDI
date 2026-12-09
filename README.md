@@ -113,6 +113,7 @@ Os demais ajustes ficam em `config.py`:
 | `ESPERA_LOGIN_SEGUNDOS` | espera pelo login (WAF pode atrasar) |
 | `ESPERA_CAPTCHA_SEGUNDOS` | tempo para resolver CAPTCHA manualmente |
 | `TIMEOUT_RESULTADO` | espera pelo resultado de cada consulta |
+| `TIMEOUT_RESULTADO_RETRY` | espera nas repetições (ZIPs grandes demoram a começar) |
 | `TENTATIVAS_POR_CONSULTA` | repetições em timeout/download cancelado |
 | `WORKERS_PRECHECK` | paralelismo do pré-check na rede |
 
@@ -195,7 +196,11 @@ copiados para a rede e o registro antigo é arquivado como `.bak`.
 
 A cópia usa um arquivo `.part` e só renomeia no final, então uma cópia
 interrompida nunca deixa um ZIP pela metade que faria a data parecer
-processada.
+processada. O tamanho copiado também é conferido antes da publicação.
+
+Se um ZIP registrado já não existe mais em `Downloads` (porque a data
+já foi copiada e o arquivo foi limpo), ele aparece como **ignorado**, não
+como erro: o destino na rede é conferido antes do arquivo local.
 
 ## CAPTCHA, AWS WAF e tela branca
 

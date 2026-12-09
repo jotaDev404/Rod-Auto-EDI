@@ -732,13 +732,12 @@ def enviar_downloads(downloads_dir, metadata_file) -> dict:
 
         origem = downloads / nome_arquivo
 
-        if not origem.is_file():
-            print(f"[ERRO] Arquivo não encontrado: {nome_arquivo}")
-            erros += 1
-            continue
-
         # -----------------------------------------------------
-        # WHIRLPOOL
+        # O destino é conferido ANTES do arquivo local.
+        #
+        # Se a data já está processada na rede, um ZIP local ausente
+        # (porque já foi copiado e apagado de Downloads) NÃO é erro:
+        # é só um registro antigo do metadata.
         # -----------------------------------------------------
 
         if edi in EDIS_WHIRLPOOL:
@@ -753,53 +752,45 @@ def enviar_downloads(downloads_dir, metadata_file) -> dict:
                 continue
 
             destino = caminho_whirlpool(edi, data)
-            destino.mkdir(parents=True, exist_ok=True)
-
             destino_arquivo = destino / nome_arquivo
+            rotulo = "Whirlpool"
 
             if destino_arquivo.exists():
                 print(f"[SKIP] Arquivo já existe: {destino_arquivo}")
                 ignorados += 1
                 continue
 
-            print(
-                f"[COPY] Whirlpool | EDI {edi} | "
-                f"{data.strftime('%d/%m/%Y')}"
-            )
-            print(f"       {nome_arquivo}")
+        else:
 
-            if copiar_seguro(origem, destino_arquivo):
-                copiados += 1
-            else:
-                erros += 1
+            destino = caminho_gce(edi, data)
+            destino_arquivo = destino / nome_arquivo
+            rotulo = "GCE"
 
-            continue
+            # Pasta com conteúdo = já processada.
+            if pasta_tem_conteudo(destino):
+                print(
+                    f"[SKIP] GCE | EDI {edi} | "
+                    f"{data.strftime('%d/%m/%Y')} "
+                    f"-> pasta DIA já tem conteúdo."
+                )
+                ignorados += 1
+                continue
 
-        # -----------------------------------------------------
-        # GCE
-        # -----------------------------------------------------
-
-        destino = caminho_gce(edi, data)
-
-        # Pasta com conteúdo = já processada.
-        if pasta_tem_conteudo(destino):
-            print(
-                f"[SKIP] GCE | EDI {edi} | "
-                f"{data.strftime('%d/%m/%Y')} "
-                f"-> pasta DIA já tem conteúdo."
-            )
-            ignorados += 1
+        # Só exige o arquivo local quando ainda há o que copiar.
+        if not origem.is_file():
+            print(f"[ERRO] Arquivo não encontrado: {nome_arquivo}")
+            erros += 1
             continue
 
         destino.mkdir(parents=True, exist_ok=True)
 
         print(
-            f"[COPY] GCE | EDI {edi} | "
+            f"[COPY] {rotulo} | EDI {edi} | "
             f"{data.strftime('%d/%m/%Y')}"
         )
         print(f"       {nome_arquivo}")
 
-        if copiar_seguro(origem, destino / nome_arquivo):
+        if copiar_seguro(origem, destino_arquivo):
             copiados += 1
         else:
             erros += 1

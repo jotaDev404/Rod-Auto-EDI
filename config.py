@@ -88,6 +88,10 @@ HEADLESS = False
 # Segundos de espera pelo resultado de cada consulta.
 TIMEOUT_RESULTADO = 60
 
+# Nas retentativas, espera mais: o SSW pode ainda estar preparando um
+# ZIP grande que foi cancelado/estourou o tempo na primeira tentativa.
+TIMEOUT_RESULTADO_RETRY = 180
+
 # Quantas vezes uma consulta é repetida quando dá timeout ou quando o
 # download é cancelado (ZIPs grandes do EDI 1772 podem passar de 150 MB).
 TENTATIVAS_POR_CONSULTA = 3

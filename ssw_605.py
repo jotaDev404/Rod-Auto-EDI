@@ -1203,7 +1203,7 @@ class SSW605:
     # CONSULTA DE UM DIA
     # =========================================================
 
-    def gerar_dia(self, edi: str, data: date) -> dict:
+    def gerar_dia(self, edi: str, data: date, timeout=None) -> dict:
         # Antes de mexer em qualquer coisa, resolve um download que
         # tenha chegado atrasado da consulta anterior.
         try:
@@ -1230,4 +1230,4 @@ class SSW605:
 
         print("[SSW 605] Aguardando resultado...")
 
-        return self._esperar_resultado()
+        return self._esperar_resultado(timeout)
