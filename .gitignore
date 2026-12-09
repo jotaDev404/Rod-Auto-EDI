@@ -1,0 +1,19 @@
+.venv/
+__pycache__/
+*.pyc
+
+# Credenciais
+.env
+
+# Perfis do navegador (guardam cookies da sessão do SSW)
+.chrome_ssw*/
+.chrome_ssw_smoke_chrome/
+
+# Artefatos das execuções
+.ssw_execucao_downloads.jsonl
+.ssw_execucao_downloads.jsonl.bak
+logs/
+*.log
+
+# Backup local feito antes de revisões
+_backup_pre_revisao/
