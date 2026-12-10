@@ -445,6 +445,33 @@ def gce_existe(edi: str, data: date) -> bool:
 
 
 # =========================================================
+# VALIDAÇÃO RÁPIDA DE ZIP NO DESTINO
+# =========================================================
+
+def zip_tem_conteudo(caminho: Path) -> bool:
+    """Confere o básico de um ZIP que JÁ está no destino.
+
+    Lê apenas o índice (sem descompactar): detecta arquivo de 0 byte,
+    ZIP sem arquivos e arquivo que nem é ZIP. É mais rápido que
+    validar_zip(), que também confere a integridade de todo o conteúdo
+    e é usado antes de copiar um arquivo local.
+    """
+
+    try:
+        if caminho.stat().st_size == 0:
+            return False
+
+        with ZipFile(caminho) as arquivo:
+            return any(
+                not item.is_dir() and item.file_size > 0
+                for item in arquivo.infolist()
+            )
+
+    except (BadZipFile, OSError, RuntimeError, ErroDescompressao):
+        return False
+
+
+# =========================================================
 # PRE-CHECK WHIRLPOOL
 # =========================================================
 
@@ -457,7 +484,7 @@ _CACHE_WHIRLPOOL_LOCK = Lock()
 
 
 def _datas_zip_whirlpool(edi: str, data: date):
-    """Retorna o conjunto de datas dos ZIPs de uma pasta mensal de EDI."""
+    """Retorna o conjunto de datas dos ZIPs VÁLIDOS da pasta mensal."""
 
     chave = (str(edi), data.year, data.month)
 
@@ -480,6 +507,14 @@ def _datas_zip_whirlpool(edi: str, data: date):
                     print(f"[AVISO] ZIP com nome fora do padrão: {arquivo}")
                     continue
 
+                # Um ZIP de 0 byte (ou ilegível) não pode fazer a data
+                # passar por processada.
+                if not zip_tem_conteudo(arquivo):
+                    print(
+                        f"[AVISO] ZIP vazio/ilegível ignorado: {arquivo}"
+                    )
+                    continue
+
                 datas.add(data_zip)
 
         _CACHE_WHIRLPOOL[chave] = datas
@@ -487,8 +522,11 @@ def _datas_zip_whirlpool(edi: str, data: date):
 
 
 def whirlpool_zip_da_data_existe(edi: str, data: date) -> bool:
-    """Verifica se já existe algum ZIP daquela DATA dentro da pasta
+    """Verifica se já existe algum ZIP VÁLIDO daquela DATA na pasta
     do EDI. O código do nome do ZIP é ignorado.
+
+    Apenas o nome não basta: um ZIP de 0 byte não pode impedir uma
+    nova entrega da mesma data.
     """
 
     if _CACHE_WHIRLPOOL_ATIVO:
@@ -510,8 +548,16 @@ def whirlpool_zip_da_data_existe(edi: str, data: date) -> bool:
             print(f"[AVISO] ZIP com nome fora do padrão: {arquivo}")
             continue
 
-        if data_zip == data:
-            return True
+        if data_zip != data:
+            continue
+
+        if not zip_tem_conteudo(arquivo):
+            print(
+                f"[AVISO] ZIP vazio/ilegível ignorado: {arquivo}"
+            )
+            continue
+
+        return True
 
     return False
 
@@ -936,8 +982,17 @@ def _enviar_registro(downloads: Path, registro) -> str:
         rotulo = "Whirlpool"
 
         if destino_arquivo.exists():
-            print(f"[SKIP] Arquivo já existe: {destino_arquivo}")
-            return "ignorado"
+
+            if zip_tem_conteudo(destino_arquivo):
+                print(f"[SKIP] Arquivo já existe: {destino_arquivo}")
+                return "ignorado"
+
+            # Um arquivo de 0 byte com o mesmo nome não pode impedir
+            # a entrega. copiar_seguro() substitui via os.replace().
+            print(
+                "[AVISO] ZIP existente está vazio/ilegível e será "
+                f"substituído: {destino_arquivo}"
+            )
 
     else:
 

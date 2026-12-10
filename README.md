@@ -188,7 +188,10 @@ P:\004 - GCE\Arquivos Json Armazem\<ano>\<mês>\<edi>\<dia>\
 P:\010 - TI\Whirlpool\Payload\<ano>\<mês>\<edi>\
 ```
 
-- Existe ZIP com a data da consulta (nome `DDMMAAAAHHMMSS`) → já processada.
+- Existe ZIP com a data da consulta (nome `DDMMAAAAHHMMSS`) **e conteúdo
+  válido** → já processada. ZIP de 0 byte ou ilegível é ignorado: a data
+  volta a ser consultada e uma nova entrega pode ser copiada. Se o arquivo
+  inválido tiver o mesmo nome do novo, ele é substituído.
 - Existe `.sem_dados\<AAAAMMDD>` → já processada.
 
 A data só é marcada como "sem dados" quando o SSW devolve uma mensagem
