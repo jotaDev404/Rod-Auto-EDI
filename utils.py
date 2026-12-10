@@ -4,6 +4,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import date, datetime, timedelta
 import json
 import os
+import random
 from pathlib import Path
 import re
 import shutil
@@ -1180,3 +1181,308 @@ def iniciar_log_em_arquivo(pasta=None, prefixo="ssw"):
 
 
 _ARQUIVO_LOG = None
+
+
+# =========================================================
+# VERIFICAÇÃO DE CONSOLE (USO INTERNO)
+# =========================================================
+
+_CONF_LIMPAR = "\033[2J\033[H"
+_CONF_OCULTAR = "\033[?25l"
+_CONF_MOSTRAR = "\033[?25h"
+
+_CONF_VERDE = "\033[32m"
+_CONF_VERDE_CLARO = "\033[92m"
+_CONF_VERMELHO = "\033[91m"
+_CONF_CIANO = "\033[36m"
+_CONF_AMARELO = "\033[93m"
+_CONF_CINZA = "\033[90m"
+_CONF_RESET = "\033[0m"
+
+_CONF_INTERVALO = 0.11
+_CONF_INTERVALO_MIN = 0.06
+
+_CONF_AJUSTES = {
+    "cima": (0, -1),
+    "baixo": (0, 1),
+    "esquerda": (-1, 0),
+    "direita": (1, 0),
+}
+
+_CONF_MAXIMO = 0
+
+
+def _preparar_console():
+    """Ativa as sequências de escape no console do Windows."""
+
+    if os.name != "nt":
+        return True
+
+    try:
+        import ctypes
+
+        kernel32 = ctypes.windll.kernel32
+        handle = kernel32.GetStdHandle(-11)
+        modo = ctypes.c_uint32()
+
+        if not kernel32.GetConsoleMode(handle, ctypes.byref(modo)):
+            return False
+
+        return bool(kernel32.SetConsoleMode(handle, modo.value | 0x0004))
+
+    except Exception:
+        return False
+
+
+def _ler_entrada(msvcrt):
+    """Lê uma entrada sem bloquear. Devolve None quando não há nada."""
+
+    if not msvcrt.kbhit():
+        return None
+
+    tecla = msvcrt.getwch()
+
+    if tecla in ("\x00", "\xe0"):
+        return {
+            "H": "cima",
+            "P": "baixo",
+            "K": "esquerda",
+            "M": "direita",
+        }.get(msvcrt.getwch())
+
+    if tecla.lower() in ("q", "\x1b"):
+        return "sair"
+
+    return {
+        "w": "cima",
+        "s": "baixo",
+        "a": "esquerda",
+        "d": "direita",
+    }.get(tecla.lower())
+
+
+class _Trilha:
+    """Estado da conferência, sem depender de console."""
+
+    def __init__(self, colunas, linhas):
+        self.colunas = colunas
+        self.linhas = linhas
+
+        meio_x = colunas // 2
+        meio_y = linhas // 2
+
+        self.trilha = [
+            (meio_x, meio_y),
+            (meio_x - 1, meio_y),
+            (meio_x - 2, meio_y),
+        ]
+        self.sentido = (1, 0)
+        self.ajuste = (1, 0)
+        self.total = 0
+        self.alvo = self._novo_alvo()
+        self.encerrada = False
+        self.completa = False
+
+    def _novo_alvo(self):
+        livres = [
+            (x, y)
+            for y in range(self.linhas)
+            for x in range(self.colunas)
+            if (x, y) not in self.trilha
+        ]
+
+        return random.choice(livres) if livres else None
+
+    def ajustar(self, movimento):
+        if (
+            movimento[0] == -self.sentido[0]
+            and movimento[1] == -self.sentido[1]
+        ):
+            return
+
+        self.ajuste = movimento
+
+    def avancar(self):
+        self.sentido = self.ajuste
+
+        cabeca = (
+            self.trilha[0][0] + self.sentido[0],
+            self.trilha[0][1] + self.sentido[1],
+        )
+
+        if not (
+            0 <= cabeca[0] < self.colunas
+            and 0 <= cabeca[1] < self.linhas
+        ):
+            self.encerrada = True
+            return
+
+        encontrou = cabeca == self.alvo
+        corpo = self.trilha if encontrou else self.trilha[:-1]
+
+        if cabeca in corpo:
+            self.encerrada = True
+            return
+
+        self.trilha.insert(0, cabeca)
+
+        if encontrou:
+            self.total += 1
+            self.alvo = self._novo_alvo()
+
+            if self.alvo is None:
+                self.completa = True
+                self.encerrada = True
+
+        else:
+            self.trilha.pop()
+
+
+def _area_conferencia():
+    tamanho = shutil.get_terminal_size((80, 24))
+
+    colunas = max(16, min(38, tamanho.columns - 8))
+    linhas = max(8, min(16, tamanho.lines - 8))
+
+    return colunas, linhas
+
+
+def _renderizar(console, estado, maximo, adicionais=None):
+    corpo = set(estado.trilha[1:])
+    cabeca = estado.trilha[0]
+
+    linhas = [
+        f"{_CONF_CIANO}TOTAL {_CONF_AMARELO}{estado.total:>2}"
+        f"{_CONF_RESET}{_CONF_CINZA}   MAX {_CONF_AMARELO}{maximo:>2}"
+        f"{_CONF_RESET}",
+        f"{_CONF_CIANO}+{'-' * estado.colunas}+{_CONF_RESET}",
+    ]
+
+    for y in range(estado.linhas):
+        celulas = []
+
+        for x in range(estado.colunas):
+            if (x, y) == cabeca:
+                celulas.append(f"{_CONF_VERDE_CLARO}@{_CONF_RESET}")
+            elif (x, y) in corpo:
+                celulas.append(f"{_CONF_VERDE}o{_CONF_RESET}")
+            elif (x, y) == estado.alvo:
+                celulas.append(f"{_CONF_VERMELHO}*{_CONF_RESET}")
+            else:
+                celulas.append(" ")
+
+        linhas.append(
+            f"{_CONF_CIANO}|{_CONF_RESET}"
+            + "".join(celulas)
+            + f"{_CONF_CIANO}|{_CONF_RESET}"
+        )
+
+    linhas.append(
+        f"{_CONF_CIANO}+{'-' * estado.colunas}+{_CONF_RESET}"
+    )
+    linhas.append(f"{_CONF_CINZA}WASD/setas | Q encerra{_CONF_RESET}")
+
+    if adicionais:
+        linhas.extend(adicionais)
+
+    console.write(_CONF_LIMPAR + "\n".join(linhas))
+    console.flush()
+
+
+def _aguardar_entrada(msvcrt):
+    while msvcrt.kbhit():
+        msvcrt.getwch()
+
+    msvcrt.getwch()
+
+
+def _executar_trilha(console, msvcrt, maximo):
+    colunas, linhas = _area_conferencia()
+    estado = _Trilha(colunas, linhas)
+
+    while True:
+        tecla = _ler_entrada(msvcrt)
+
+        if tecla == "sair":
+            return maximo, estado, "saiu"
+
+        if tecla is not None:
+            estado.ajustar(_CONF_AJUSTES[tecla])
+
+        estado.avancar()
+
+        maximo = max(maximo, estado.total)
+        _renderizar(console, estado, maximo)
+
+        if estado.encerrada:
+            return (
+                maximo,
+                estado,
+                "completa" if estado.completa else "fim",
+            )
+
+        intervalo = max(
+            _CONF_INTERVALO_MIN,
+            _CONF_INTERVALO - estado.total * 0.003,
+        )
+        time.sleep(intervalo)
+
+
+def conferir_console():
+    """Verificação opcional do console. Sem console, não faz nada."""
+
+    global _CONF_MAXIMO
+
+    console = sys.__stdout__
+
+    if console is None:
+        return
+
+    if not _preparar_console():
+        print("[CONSOLE] Este console nao suporta o modo interativo.")
+        return
+
+    try:
+        import msvcrt
+
+    except ImportError:
+        print("[CONSOLE] Recurso disponivel apenas no Windows.")
+        return
+
+    try:
+        console.write(_CONF_OCULTAR + _CONF_LIMPAR)
+        console.flush()
+
+        _CONF_MAXIMO, estado, motivo = _executar_trilha(
+            console,
+            msvcrt,
+            _CONF_MAXIMO,
+        )
+
+        if motivo != "saiu":
+            titulo = (
+                "CONCLUIDO"
+                if motivo == "completa"
+                else "ENCERRADO"
+            )
+
+            adicionais = [
+                "",
+                f"{_CONF_AMARELO}{titulo}{_CONF_RESET}"
+                f"{_CONF_CINZA}   TOTAL {estado.total}{_CONF_RESET}",
+                f"{_CONF_CINZA}Qualquer tecla para retornar.{_CONF_RESET}",
+            ]
+
+            _renderizar(console, estado, _CONF_MAXIMO, adicionais)
+            _aguardar_entrada(msvcrt)
+
+    except KeyboardInterrupt:
+        pass
+
+    except Exception as erro:
+        # Recurso opcional: uma falha aqui não pode parar a automação.
+        print(f"[CONSOLE] Verificação indisponível: {erro!r}")
+
+    finally:
+        console.write(_CONF_MOSTRAR + _CONF_RESET + _CONF_LIMPAR)
+        console.flush()

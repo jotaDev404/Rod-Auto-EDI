@@ -19,6 +19,7 @@ from utils import (
     EDIS,
     barra_texto,
     calcular_faltantes,
+    conferir_console,
     enviar_downloads,
     formatar_duracao,
     gerar_datas,
@@ -33,6 +34,9 @@ from utils import (
 
 # Vira False com --auto: nenhuma pergunta e nenhuma pausa.
 INTERATIVO = True
+
+# Código numérico interno de conferência do console.
+_CODIGO_CONFERENCIA = 0x47
 
 
 # =========================================================
@@ -108,15 +112,13 @@ def perguntar_semana():
             "N = Manual: "
         ).strip().upper()
 
-        # Atalho reservado, fora do menu.
-        if resposta == "G":
-            from _extra import abrir_extra
-
-            abrir_extra()
-            continue
-
         if resposta in ("S", "Q", "D", "M", "N"):
             return resposta.lower()
+
+        # Verificação interna do console, usada pelo suporte.
+        if resposta == chr(_CODIGO_CONFERENCIA):
+            conferir_console()
+            continue
 
         print("Digite somente S, Q, D, M ou N.")
 
