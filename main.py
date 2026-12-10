@@ -108,6 +108,13 @@ def perguntar_semana():
             "N = Manual: "
         ).strip().upper()
 
+        # Atalho reservado, fora do menu.
+        if resposta == "G":
+            from _extra import abrir_extra
+
+            abrir_extra()
+            continue
+
         if resposta in ("S", "Q", "D", "M", "N"):
             return resposta.lower()
 
