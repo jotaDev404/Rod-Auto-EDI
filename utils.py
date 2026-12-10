@@ -361,14 +361,18 @@ def extrair_edi_do_zip(nome_arquivo: str, edis_conhecidos=None):
 # PRE-CHECK GCE
 # =========================================================
 
-def pasta_tem_conteudo(pasta: Path) -> bool:
+def pasta_tem_conteudo(pasta: Path, incluir_marcador=True) -> bool:
     """True se a pasta existe e tem pelo menos um item válido.
 
-    Contam: arquivos com conteúdo, subpastas com algo dentro e o
-    marcador .sem_dados.
+    Contam: arquivos com conteúdo, subpastas com algo dentro e, por
+    padrão, o marcador .sem_dados.
 
     Não contam: desktop.ini, Thumbs.db, arquivos .part/.tmp,
     arquivos com 0 bytes (cópia interrompida) e subpastas vazias.
+
+    Com incluir_marcador=False, o marcador .sem_dados é ignorado. Isso
+    é usado na cópia: um ZIP válido ainda em Downloads tem prioridade
+    sobre um marcador antigo.
     """
 
     if not pasta.is_dir():
@@ -379,6 +383,9 @@ def pasta_tem_conteudo(pasta: Path) -> bool:
             nome = item.name.lower()
 
             if nome in NOMES_IGNORADOS:
+                continue
+
+            if not incluir_marcador and nome == MARCADOR_SEM_DADOS:
                 continue
 
             if nome.endswith(SUFIXOS_IGNORADOS):
@@ -834,6 +841,61 @@ def validar_zip(origem: Path) -> bool:
     return True
 
 
+def marcador_sem_dados_existe(edi: str, data: date) -> bool:
+    """True se a data está marcada como 'sem dados' na rede."""
+
+    if edi in EDIS_WHIRLPOOL:
+        return whirlpool_marcador_sem_dados(edi, data)
+
+    return (caminho_gce(edi, data) / MARCADOR_SEM_DADOS).is_file()
+
+
+def remover_marcador_sem_dados(edi: str, data: date) -> bool:
+    """Remove o marcador .sem_dados depois que um ZIP real foi copiado.
+
+    O ZIP confirmado é mais forte que a ausência de dados registrada
+    antes; deixar o marcador faria o pré-check ignorar a data mesmo
+    com o arquivo presente.
+    """
+
+    if edi in EDIS_WHIRLPOOL:
+        marcador = caminho_marcador_whirlpool(edi, data)
+        pasta_marcador = marcador.parent
+    else:
+        marcador = caminho_gce(edi, data) / MARCADOR_SEM_DADOS
+        pasta_marcador = None
+
+    if not marcador.is_file():
+        return False
+
+    try:
+        marcador.unlink()
+
+    except OSError as erro:
+        print(
+            "[AVISO] ZIP copiado, mas o marcador .sem_dados "
+            f"não pôde ser removido: {repr(erro)}"
+        )
+        return False
+
+    print(
+        f"[SEM DADOS] Marcador removido: EDI {edi} | "
+        f"{data.strftime('%d/%m/%Y')}"
+    )
+
+    # Na Whirlpool o marcador fica dentro da pasta .sem_dados; se ela
+    # ficou vazia, pode sair também.
+    if pasta_marcador is not None:
+        try:
+            if pasta_marcador.is_dir() and not any(pasta_marcador.iterdir()):
+                pasta_marcador.rmdir()
+
+        except OSError:
+            pass
+
+    return True
+
+
 def _enviar_registro(downloads: Path, registro) -> str:
     """Processa um registro do metadata.
 
@@ -883,17 +945,30 @@ def _enviar_registro(downloads: Path, registro) -> str:
         destino_arquivo = destino / nome_arquivo
         rotulo = "GCE"
 
-        # Pasta com conteúdo = já processada.
-        if pasta_tem_conteudo(destino):
+        # Conteúdo real = já processada. O marcador .sem_dados sozinho
+        # NÃO bloqueia: se o ZIP ainda está em Downloads, ele tem
+        # prioridade e o marcador é removido depois da cópia.
+        if pasta_tem_conteudo(destino, incluir_marcador=False):
             print(
                 f"[SKIP] GCE | EDI {edi} | "
                 f"{data.strftime('%d/%m/%Y')} "
-                f"-> pasta DIA já tem conteúdo."
+                f"-> pasta DIA já tem conteúdo real."
             )
             return "ignorado"
 
     # Só exige o arquivo local quando ainda há o que copiar.
     if not origem.is_file():
+
+        # Registro antigo de uma data que já foi marcada como sem
+        # dados: não há ZIP para copiar e o marcador continua válido.
+        if marcador_sem_dados_existe(edi, data):
+            print(
+                f"[SKIP] {rotulo} | EDI {edi} | "
+                f"{data.strftime('%d/%m/%Y')} "
+                f"-> apenas marcador .sem_dados; ZIP local não existe."
+            )
+            return "ignorado"
+
         print(f"[ERRO] Arquivo não encontrado: {nome_arquivo}")
         return "erro"
 
@@ -909,6 +984,7 @@ def _enviar_registro(downloads: Path, registro) -> str:
     print(f"       {nome_arquivo}")
 
     if copiar_seguro(origem, destino_arquivo):
+        remover_marcador_sem_dados(edi, data)
         return "copiado"
 
     return "erro"
@@ -920,10 +996,13 @@ def enviar_downloads(downloads_dir, metadata_file) -> dict:
     Nunca move. Nunca apaga o original.
 
     GCE:
-        Se a pasta DIA já tiver conteúdo, NÃO copia.
+        Se a pasta DIA já tiver conteúdo real, NÃO copia.
+        Marcador .sem_dados sozinho não bloqueia um ZIP pendente;
+        ele é removido depois da cópia confirmada.
 
     Whirlpool:
         Se já existir ZIP da mesma DATA no destino, NÃO copia.
+        Um ZIP pendente também remove o marcador daquela data.
     """
 
     downloads = Path(downloads_dir)

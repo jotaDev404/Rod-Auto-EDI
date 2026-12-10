@@ -198,6 +198,12 @@ nada: a data continua pendente e é consultada de novo. Antes de cada
 consulta, mensagens visíveis da consulta anterior são fechadas; se alguma
 não fechar, a consulta é adiada em vez de usar uma resposta antiga.
 
+Se a data já estiver marcada com `.sem_dados`, mas um ZIP válido ainda
+estiver em `Downloads`, o **ZIP tem prioridade**: ele é copiado e o
+marcador é removido somente depois da cópia confirmada. A pasta GCE só
+bloqueia a cópia quando já tem conteúdo real (arquivos ou subpastas com
+conteúdo), não quando tem apenas o marcador.
+
 ## Estrutura do projeto
 
 ```text
