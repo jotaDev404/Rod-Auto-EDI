@@ -448,29 +448,6 @@ def gce_existe(edi: str, data: date) -> bool:
 # VALIDAÇÃO RÁPIDA DE ZIP NO DESTINO
 # =========================================================
 
-def zip_tem_conteudo(caminho: Path) -> bool:
-    """Confere o básico de um ZIP que JÁ está no destino.
-
-    Lê apenas o índice (sem descompactar): detecta arquivo de 0 byte,
-    ZIP sem arquivos e arquivo que nem é ZIP. É mais rápido que
-    validar_zip(), que também confere a integridade de todo o conteúdo
-    e é usado antes de copiar um arquivo local.
-    """
-
-    try:
-        if caminho.stat().st_size == 0:
-            return False
-
-        with ZipFile(caminho) as arquivo:
-            return any(
-                not item.is_dir() and item.file_size > 0
-                for item in arquivo.infolist()
-            )
-
-    except (BadZipFile, OSError, RuntimeError, ErroDescompressao):
-        return False
-
-
 # =========================================================
 # PRE-CHECK WHIRLPOOL
 # =========================================================
@@ -509,7 +486,7 @@ def _datas_zip_whirlpool(edi: str, data: date):
 
                 # Um ZIP de 0 byte (ou ilegível) não pode fazer a data
                 # passar por processada.
-                if not zip_tem_conteudo(arquivo):
+                if not validar_zip(arquivo):
                     print(
                         f"[AVISO] ZIP vazio/ilegível ignorado: {arquivo}"
                     )
@@ -551,7 +528,7 @@ def whirlpool_zip_da_data_existe(edi: str, data: date) -> bool:
         if data_zip != data:
             continue
 
-        if not zip_tem_conteudo(arquivo):
+        if not validar_zip(arquivo):
             print(
                 f"[AVISO] ZIP vazio/ilegível ignorado: {arquivo}"
             )
@@ -983,7 +960,7 @@ def _enviar_registro(downloads: Path, registro) -> str:
 
         if destino_arquivo.exists():
 
-            if zip_tem_conteudo(destino_arquivo):
+            if validar_zip(destino_arquivo):
                 print(f"[SKIP] Arquivo já existe: {destino_arquivo}")
                 return "ignorado"
 
