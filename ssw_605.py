@@ -11,7 +11,7 @@ from dotenv import load_dotenv
 from playwright.sync_api import sync_playwright
 
 import config
-from utils import extrair_data_do_zip, extrair_edi_do_zip
+from utils import Spinner, extrair_data_do_zip, extrair_edi_do_zip
 
 
 def normalizar(texto: str) -> str:
@@ -1135,15 +1135,18 @@ class SSW605:
                 "arquivo": None,
             }
 
-        if not contem_alguma(normalizado, config.MENSAGENS_SEM_DADOS):
-            print(
-                "[SSW 605] ATENÇÃO: mensagem não reconhecida como "
-                "'sem dados'. Ela será gravada no marcador .sem_dados."
-            )
-            print(
-                "[SSW 605]          Se estiver errada, ajuste "
-                "MENSAGENS_SEM_DADOS em config.py."
-            )
+        sem_dados = any(
+            normalizado == termo if termo == "7. OK" else termo in normalizado
+            for termo in config.MENSAGENS_SEM_DADOS
+        )
+        if not sem_dados:
+            self._fechar_dialogo(dialogo)
+            print("[SSW 605] Mensagem desconhecida. Consulta mantida pendente.")
+            return {
+                "status": "erro_dialogo",
+                "mensagem": texto_limpo,
+                "arquivo": None,
+            }
 
         self._fechar_dialogo(dialogo)
 
@@ -1195,11 +1198,13 @@ class SSW605:
     def _esperar_resultado(self, timeout=None):
         timeout = self.timeout_resultado if timeout is None else timeout
         inicio = time.time()
+        spinner = Spinner("[SSW 605] Aguardando resultado ")
 
         while time.time() - inicio < timeout:
 
             # 1. A tela continua aberta?
             if not self._pagina_605_ativa():
+                spinner.finalizar()
                 print("[SSW 605] A tela 605 foi fechada durante a consulta.")
 
                 return {
@@ -1210,6 +1215,8 @@ class SSW605:
 
             # 2. Download real da consulta atual.
             if self.download_pendente is not None:
+                spinner.finalizar()
+
                 download = self.download_pendente
                 self.download_pendente = None
 
@@ -1234,18 +1241,26 @@ class SSW605:
                                 f"{data_zip.strftime('%d/%m/%Y')}; "
                                 "continuando a esperar a consulta atual."
                             )
+                            spinner = Spinner(
+                                "[SSW 605] Aguardando resultado "
+                            )
                             continue
 
                     return resultado
 
             # 3. Mensagem de "sem dados" ou de erro.
+            # A busca pode imprimir avisos; limpa a linha antes.
+            spinner.limpar()
             dialogo = self._ler_dialogo()
 
             if dialogo is not None:
                 return self._tratar_dialogo(*dialogo)
 
             # 4. Pequena espera permitindo eventos do Playwright.
+            spinner.atualizar()
             self.pagina_605.wait_for_timeout(300)
+
+        spinner.finalizar()
 
         print(
             "[SSW 605] TIMEOUT:"

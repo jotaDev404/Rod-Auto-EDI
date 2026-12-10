@@ -17,6 +17,7 @@ O programa evita trabalho repetido: antes de abrir o SSW, faz um
 - [Instalação](#instalação)
 - [Configuração](#configuração)
 - [Como usar](#como-usar)
+- [Progresso no terminal](#progresso-no-terminal)
 - [Pré-check: o que é consultado](#pré-check-o-que-é-consultado)
 - [Estrutura do projeto](#estrutura-do-projeto)
 - [Logs e recuperação](#logs-e-recuperação)
@@ -155,6 +156,21 @@ python main.py --modo q --headless --auto    # agendamento
 O código de saída é `0` quando não há pendências e `1` quando alguma
 consulta ou cópia falhou — útil para o Agendador de Tarefas.
 
+## Progresso no terminal
+
+Durante a execução, o terminal mostra:
+
+- uma **barra de progresso** no pré-check
+  (`[PRÉ-CHECK] [#####-------] 12/20 ( 60%) | EDI ... | data`);
+- uma barra no cabeçalho de cada consulta e no fim
+  (`[############----] 10/15 ( 66%) CONSULTAS PROCESSADAS`);
+- um **spinner** com o tempo decorrido enquanto o SSW processa a consulta.
+
+A barra é feita de `#` e `-` (ASCII), para funcionar em qualquer console do
+Windows, e é desenhada apenas na tela. O arquivo de `logs/` continua com
+linhas normais, sem os caracteres de reescrita. Quando não há console
+(por exemplo, no Agendador de Tarefas), a barra e o spinner ficam inativos.
+
 ## Pré-check: o que é consultado
 
 **GCE** (todos os EDIs, exceto os da Whirlpool):
@@ -191,7 +207,8 @@ requirements.txt     dependências
 ## Logs e recuperação
 
 Cada execução grava `logs/ssw_AAAAMMDD_HHMMSS.log` com tudo o que aparece
-na tela. Se a janela for fechada, o histórico não é perdido.
+na tela. Se a janela for fechada, o histórico não é perdido. A barra de
+progresso e o spinner não entram no log (são só visuais).
 
 Os ZIPs baixados ficam registrados em `.ssw_execucao_downloads.jsonl`. Se o
 programa for interrompido, na execução seguinte os ZIPs pendentes são
@@ -257,7 +274,7 @@ python diagnostico_tela.py --perfil producao --fechar
 | `Download.save_as: canceled` | ZIP grande cancelado pelo SSW; a consulta é repetida até `TENTATIVAS_POR_CONSULTA` vezes |
 | Timeout em todas as consultas | confira no log se a tela 605 abriu; feche instâncias antigas do Chrome |
 | `[AVISO] Falha ao verificar ...` | rede SMB instável: reduza `WORKERS_PRECHECK` para 1–2 |
-| Mensagem não reconhecida como "sem dados" | ajuste `MENSAGENS_SEM_DADOS` com o texto que aparece no log |
+| `[SSW 605] Mensagem desconhecida` | ajuste `MENSAGENS_SEM_DADOS` com o texto do log; a data continua pendente e será consultada de novo |
 
 ## Segurança
 

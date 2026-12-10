@@ -8,7 +8,10 @@ from pathlib import Path
 import re
 import shutil
 import sys
+import time
 from threading import Lock
+from zipfile import BadZipFile, ZipFile
+from zlib import error as ErroDescompressao
 
 import config
 
@@ -114,6 +117,130 @@ def formatar_duracao(segundos: float) -> str:
         return f"{minutos}m {segundos:02d}s"
 
     return f"{segundos}s"
+
+
+# =========================================================
+# PROGRESSO NO TERMINAL
+# =========================================================
+
+def barra_texto(feitos, total, largura=28) -> str:
+    """Barra ASCII (funciona em qualquer console do Windows)."""
+
+    total = max(1, int(total))
+    feitos = max(0, min(int(feitos), total))
+    pct = feitos * 100 // total
+    preenchido = feitos * largura // total
+
+    return (
+        f"[{'#' * preenchido}{'-' * (largura - preenchido)}] "
+        f"{feitos}/{total} ({pct:3d}%)"
+    )
+
+
+class BarraProgresso:
+    """Barra ao vivo no console; nunca escreve no arquivo de log.
+
+    Sem console (Agendador de Tarefas), fica inativa.
+    """
+
+    def __init__(self, total, prefixo="", largura=28):
+        self.total = max(0, int(total))
+        self.prefixo = prefixo
+        self.largura = max(10, int(largura))
+        self.feitos = 0
+        self.console = sys.__stdout__
+        self.ativo = self.console is not None and self.total > 0
+        self._tamanho = 0
+
+    def atualizar(self, feitos=None, sufixo=""):
+        if feitos is not None:
+            self.feitos = max(0, min(int(feitos), self.total))
+
+        if not self.ativo:
+            return
+
+        linha = (
+            self.prefixo
+            + barra_texto(self.feitos, self.total, self.largura)
+            + sufixo
+        )
+
+        # Espaços no fim apagam o que sobrou da linha anterior.
+        linha = linha.ljust(self._tamanho)
+        self._tamanho = max(self._tamanho, len(linha))
+
+        print("\r" + linha, end="", flush=True, file=self.console)
+
+    def limpar(self):
+        if not self.ativo or not self._tamanho:
+            return
+
+        print(
+            "\r" + " " * self._tamanho + "\r",
+            end="",
+            flush=True,
+            file=self.console,
+        )
+        self._tamanho = 0
+
+    def finalizar(self):
+        if not self.ativo:
+            return
+
+        if self._tamanho:
+            print(file=self.console)
+
+        self.ativo = False
+        self._tamanho = 0
+
+
+class Spinner:
+    """Indicador de atividade com tempo decorrido, só no console."""
+
+    QUADROS = ("|", "/", "-", "\\")
+
+    def __init__(self, prefixo=""):
+        self.prefixo = prefixo
+        self.console = sys.__stdout__
+        self.ativo = self.console is not None
+        self.inicio = time.time()
+        self.indice = 0
+        self._tamanho = 0
+
+    def atualizar(self):
+        if not self.ativo:
+            return
+
+        quadro = self.QUADROS[self.indice % len(self.QUADROS)]
+        self.indice += 1
+        decorrido = formatar_duracao(time.time() - self.inicio)
+        linha = f"{self.prefixo}{quadro} {decorrido}"
+        linha = linha.ljust(self._tamanho)
+        self._tamanho = max(self._tamanho, len(linha))
+
+        print("\r" + linha, end="", flush=True, file=self.console)
+
+    def limpar(self):
+        if not self.ativo or not self._tamanho:
+            return
+
+        print(
+            "\r" + " " * self._tamanho + "\r",
+            end="",
+            flush=True,
+            file=self.console,
+        )
+        self._tamanho = 0
+
+    def finalizar(self):
+        if not self.ativo:
+            return
+
+        if self._tamanho:
+            print(file=self.console)
+
+        self.ativo = False
+        self._tamanho = 0
 
 
 # =========================================================
@@ -432,10 +559,10 @@ def calcular_faltantes(edis, datas, workers=None):
     workers = max(1, min(workers or config.WORKERS_PRECHECK, total))
     feitos = 0
 
-    # O progresso usa \r e escreve só no console: assim o arquivo de
-    # log não fica cheio de linhas reescritas. Sem console (Agendador de
-    # Tarefas), o progresso é simplesmente omitido.
-    console = sys.__stdout__
+    # A barra escreve só no console: o arquivo de log não fica cheio
+    # de linhas reescritas. Sem console (Agendador de Tarefas), ela
+    # fica inativa automaticamente.
+    barra = BarraProgresso(total, prefixo="[PRÉ-CHECK] ")
 
     # O cache da Whirlpool só vale durante o pré-check; ao copiar, a
     # pasta pode ter mudado e o cache daria resultado desatualizado.
@@ -463,6 +590,7 @@ def calcular_faltantes(edis, datas, workers=None):
                     processada = futuro.result()
 
                 except Exception as erro:
+                    barra.limpar()
                     print()
                     print(
                         f"[AVISO] Falha ao verificar "
@@ -474,23 +602,17 @@ def calcular_faltantes(edis, datas, workers=None):
                 if not processada:
                     faltantes[edi].append(data)
 
-                if console is not None:
-                    print(
-                        f"\r[PRÉ-CHECK] {feitos}/{total} "
-                        f"({feitos * 100 // total}%) | "
-                        f"EDI {edi} | "
-                        f"{data.strftime('%d/%m/%Y')}   ",
-                        end="",
-                        flush=True,
-                        file=console,
-                    )
+                barra.atualizar(
+                    feitos,
+                    f" | EDI {edi} | {data.strftime('%d/%m/%Y')}",
+                )
 
     finally:
         with _CACHE_WHIRLPOOL_LOCK:
             _CACHE_WHIRLPOOL_ATIVO = False
             _CACHE_WHIRLPOOL.clear()
 
-    print()
+        barra.finalizar()
 
     for edi in edis:
         faltantes[edi].sort()
@@ -685,10 +807,37 @@ def marcar_sem_dados(edi: str, data: date, mensagem: str = ""):
 # ENVIAR DOWNLOADS
 # =========================================================
 
+def validar_zip(origem: Path) -> bool:
+    """Verifica conteúdo e integridade do ZIP sem extrair arquivos."""
+
+    try:
+        with ZipFile(origem) as arquivo:
+            if not any(
+                not item.is_dir() and item.file_size > 0
+                for item in arquivo.infolist()
+            ):
+                print(f"[ERRO] ZIP sem arquivos com conteúdo: {origem.name}")
+                return False
+
+            for item in arquivo.infolist():
+                if item.is_dir():
+                    continue
+                # Usa a entrada, pois dois arquivos podem ter o mesmo nome.
+                with arquivo.open(item) as entrada:
+                    while entrada.read(1024 * 1024):
+                        pass
+
+    except (BadZipFile, OSError, RuntimeError, ErroDescompressao) as erro:
+        print(f"[ERRO] ZIP ilegível: {origem.name} ({erro!r}).")
+        return False
+
+    return True
+
+
 def _enviar_registro(downloads: Path, registro) -> str:
     """Processa um registro do metadata.
 
-    Retorna "copiado", "ignorado" ou "erro".
+    Retorna "copiado", "ignorado", "zip_invalido" ou "erro".
     """
 
     try:
@@ -748,6 +897,9 @@ def _enviar_registro(downloads: Path, registro) -> str:
         print(f"[ERRO] Arquivo não encontrado: {nome_arquivo}")
         return "erro"
 
+    if not validar_zip(origem):
+        return "zip_invalido"
+
     destino.mkdir(parents=True, exist_ok=True)
 
     print(
@@ -791,6 +943,8 @@ def enviar_downloads(downloads_dir, metadata_file) -> dict:
         "ignorado": 0,
         "erro": 0,
     }
+    datas_copiadas = set()
+    zips_invalidos = []
 
     print()
     print("=" * 72)
@@ -812,7 +966,22 @@ def enviar_downloads(downloads_dir, metadata_file) -> dict:
             )
             resultado = "erro"
 
-        contagem[resultado] = contagem.get(resultado, 0) + 1
+        if resultado in ("copiado", "zip_invalido"):
+            chave = (str(registro["edi"]), date.fromisoformat(registro["data"]))
+            if resultado == "copiado":
+                datas_copiadas.add(chave)
+            else:
+                zips_invalidos.append(chave)
+                continue
+
+        contagem[resultado] += 1
+
+    for chave in zips_invalidos:
+        if chave in datas_copiadas:
+            print(f"[ENVIO] EDI {chave[0]} | {chave[1]}: outro ZIP foi copiado.")
+            contagem["ignorado"] += 1
+        else:
+            contagem["erro"] += 1
 
     print()
     print(f"Copiados: {contagem['copiado']}")

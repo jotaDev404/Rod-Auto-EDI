@@ -17,6 +17,7 @@ import config
 from ssw_605 import SSW605, eh_erro_de_rede
 from utils import (
     EDIS,
+    barra_texto,
     calcular_faltantes,
     enviar_downloads,
     formatar_duracao,
@@ -244,9 +245,13 @@ def preparar_execucao():
     metadata = config.METADATA_FILE
 
     if not metadata.exists():
-        return
+        return True
 
-    pendentes = ler_metadados(metadata)
+    try:
+        pendentes = ler_metadados(metadata)
+    except (OSError, UnicodeError) as erro:
+        print("[INIT] Falha ao ler o metadata anterior:", repr(erro))
+        return False
 
     if pendentes:
         print()
@@ -256,7 +261,10 @@ def preparar_execucao():
         )
 
         try:
-            enviar_downloads(config.DOWNLOADS_DIR, metadata)
+            envio = enviar_downloads(config.DOWNLOADS_DIR, metadata)
+            if envio["erros"]:
+                print("[INIT] Há cópias pendentes. O metadata foi preservado.")
+                return False
 
         except Exception as erro:
             print(
@@ -264,12 +272,11 @@ def preparar_execucao():
                 repr(erro),
             )
 
+            return False
+
     backup = metadata.with_name(metadata.name + ".bak")
 
     try:
-        if backup.exists():
-            backup.unlink()
-
         metadata.replace(backup)
         print(f"[INIT] Metadata anterior arquivado em {backup.name}")
 
@@ -279,10 +286,7 @@ def preparar_execucao():
             repr(erro),
         )
 
-        try:
-            metadata.unlink()
-        except OSError:
-            pass
+    return True
 
 
 # =========================================================
@@ -477,6 +481,7 @@ def executar_ssw(consultas, headless=config.HEADLESS):
         ]
 
         total = len(tarefas)
+        processadas = 0
         inicio = time.time()
         falhas_rede_seguidas = 0
 
@@ -488,13 +493,14 @@ def executar_ssw(consultas, headless=config.HEADLESS):
         for indice, (edi, data) in enumerate(tarefas):
 
             contador = indice + 1
+            processadas = contador
             inicio_consulta = time.time()
 
             print()
             print("-" * 72)
             print(
-                f"[{contador}/{total}] "
-                f"EDI {edi} | {data.strftime('%d/%m/%Y')}"
+                f"{barra_texto(contador, total)} "
+                f"| EDI {edi} | {data.strftime('%d/%m/%Y')}"
             )
             print("-" * 72)
 
@@ -621,6 +627,12 @@ def executar_ssw(consultas, headless=config.HEADLESS):
                         )
 
                 break
+
+        print()
+        print(
+            f"{barra_texto(processadas, total)} "
+            "CONSULTAS PROCESSADAS"
+        )
 
     finally:
         if ssw is not None:
@@ -765,7 +777,7 @@ def main(argv=None) -> int:
         pausar()
         return 2
 
-    preparar_execucao()
+    recuperacao_ok = preparar_execucao()
 
     try:
         datas, descricao = resolver_periodo(argumentos)
@@ -778,6 +790,9 @@ def main(argv=None) -> int:
     consultas = montar_consultas(datas, descricao)
 
     if consultas is None:
+        if not recuperacao_ok:
+            print("[ERRO] Ainda há downloads pendentes de execuções anteriores.")
+            return 1
         return 0
 
     mostrar_consultas(consultas)
