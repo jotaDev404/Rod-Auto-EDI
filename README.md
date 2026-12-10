@@ -191,6 +191,13 @@ P:\010 - TI\Whirlpool\Payload\<ano>\<mês>\<edi>\
 - Existe ZIP com a data da consulta (nome `DDMMAAAAHHMMSS`) → já processada.
 - Existe `.sem_dados\<AAAAMMDD>` → já processada.
 
+A data só é marcada como "sem dados" quando o SSW devolve uma mensagem
+**visível** cujo texto inteiro é uma ausência confirmada (por exemplo,
+`7. OK`). Mensagem oculta, trecho solto ou texto desconhecido não marca
+nada: a data continua pendente e é consultada de novo. Antes de cada
+consulta, mensagens visíveis da consulta anterior são fechadas; se alguma
+não fechar, a consulta é adiada em vez de usar uma resposta antiga.
+
 ## Estrutura do projeto
 
 ```text
@@ -274,7 +281,7 @@ python diagnostico_tela.py --perfil producao --fechar
 | `Download.save_as: canceled` | ZIP grande cancelado pelo SSW; a consulta é repetida até `TENTATIVAS_POR_CONSULTA` vezes |
 | Timeout em todas as consultas | confira no log se a tela 605 abriu; feche instâncias antigas do Chrome |
 | `[AVISO] Falha ao verificar ...` | rede SMB instável: reduza `WORKERS_PRECHECK` para 1–2 |
-| `[SSW 605] Mensagem desconhecida` | ajuste `MENSAGENS_SEM_DADOS` com o texto do log; a data continua pendente e será consultada de novo |
+| `[SSW 605] Mensagem não é uma ausência confirmada` | o texto não está em `MENSAGENS_SEM_DADOS`; a data continua pendente e será consultada de novo |
 
 ## Segurança
 

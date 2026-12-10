@@ -160,16 +160,17 @@ CAPTCHA_TEXTOS = (
 # =========================================================
 
 # Textos (sem acento, maiúsculos) que indicam "não há dados".
-# Usado apenas para avisar no log quando a mensagem é diferente do esperado.
+# A comparação é feita com a mensagem INTEIRA, não por trecho: assim
+# "EDI NAO ENCONTRADO" não vira "sem dados" e não faz a data ser pulada.
+# Só entram aqui mensagens de ausência confirmadas.
 MENSAGENS_SEM_DADOS = (
     "SEM DADOS",
     "NAO EXISTEM DADOS",
     "NAO HA DADOS",
     "NENHUM DADO",
     "NENHUM ARQUIVO",
-    "NAO ENCONTRADO",
     # O SSW 605 responde exatamente isso quando não há dados para a
-    # combinação EDI/data (confirmado no log de 23/11/2026).
+    # combinação EDI/data (confirmado nos logs de 23/11 e 09/12/2026).
     "7. OK",
 )
 

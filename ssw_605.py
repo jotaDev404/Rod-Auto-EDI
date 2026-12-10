@@ -30,6 +30,22 @@ def contem_alguma(texto: str, termos) -> bool:
     return any(termo in texto for termo in termos)
 
 
+def mensagem_sem_dados(texto: str) -> bool:
+    """True apenas quando a mensagem INTEIRA confirma ausência de dados.
+
+    A comparação por trecho deixava mensagens como "EDI NAO ENCONTRADO"
+    passarem por "sem dados", marcando a data como processada para
+    sempre. Aqui só valem os textos confirmados em config.py.
+    """
+
+    chave = normalizar(texto).rstrip(" .;:!?")
+
+    return any(
+        chave == normalizar(termo).rstrip(" .;:!?")
+        for termo in config.MENSAGENS_SEM_DADOS
+    )
+
+
 # Trechos que aparecem quando o navegador perde a conexão (Wi-Fi,
 # internet, DNS). Usados só para decidir a mensagem e a pausa maior.
 SINAIS_REDE = (
@@ -875,6 +891,16 @@ class SSW605:
             ).first
 
         botao.wait_for(state="visible", timeout=10000)
+
+        # Última conferência antes do clique: uma mensagem atrasada da
+        # consulta anterior não pode sobrar visível na tela. Não garante
+        # o frame aqui para não recarregar a página e perder os campos
+        # que acabaram de ser preenchidos.
+        if not self._fechar_dialog_existente(garantir_frame=False):
+            raise RuntimeError(
+                "mensagem anterior ainda visível; consulta cancelada"
+            )
+
         botao.click()
 
         print("[SSW 605] Processamento iniciado.")
@@ -1066,38 +1092,41 @@ class SSW605:
     # =========================================================
 
     def _ler_dialogo(self):
-        """Retorna (elemento, texto) da mensagem visível, ou None."""
+        """Retorna (elemento, texto) da mensagem VISÍVEL, ou None.
+
+        Mensagem oculta é resto de DOM de uma consulta anterior. Ela
+        nunca pode ser lida como resposta da consulta atual: se fosse
+        aceita, um "7. OK" antigo marcaria a próxima data como
+        "sem dados" sem o SSW ter respondido.
+        """
 
         self._garantir_frame_605()
 
-        dialogo = self.frame_605.locator(self.SEL_DIALOGO).first
-
-        if dialogo.count() == 0:
-            return None
+        dialogos = self.frame_605.locator(self.SEL_DIALOGO)
 
         try:
-            texto = dialogo.inner_text()
+            total = dialogos.count()
 
         except Exception:
             return None
 
-        texto = texto.strip()
+        for indice in range(total):
 
-        if not texto:
-            return None
+            dialogo = dialogos.nth(indice)
 
-        # Uma mensagem com "OK" é sempre considerada, mesmo que o
-        # Playwright não a veja como visível (mesmo critério usado
-        # antes da revisão). Outros textos só contam se visíveis.
-        try:
-            visivel = dialogo.is_visible()
-        except Exception:
-            visivel = False
+            try:
+                if not dialogo.is_visible():
+                    continue
 
-        if not visivel and "OK" not in texto.upper():
-            return None
+                texto = dialogo.inner_text().strip()
 
-        return dialogo, texto
+            except Exception:
+                continue
+
+            if texto:
+                return dialogo, texto
+
+        return None
 
     def _fechar_dialogo(self, dialogo):
         try:
@@ -1135,13 +1164,12 @@ class SSW605:
                 "arquivo": None,
             }
 
-        sem_dados = any(
-            normalizado == termo if termo == "7. OK" else termo in normalizado
-            for termo in config.MENSAGENS_SEM_DADOS
-        )
-        if not sem_dados:
+        if not mensagem_sem_dados(texto_limpo):
             self._fechar_dialogo(dialogo)
-            print("[SSW 605] Mensagem desconhecida. Consulta mantida pendente.")
+            print(
+                "[SSW 605] Mensagem não é uma ausência confirmada. "
+                "Consulta mantida pendente."
+            )
             return {
                 "status": "erro_dialogo",
                 "mensagem": texto_limpo,
@@ -1161,35 +1189,71 @@ class SSW605:
             "arquivo": None,
         }
 
-    def _fechar_dialog_existente(self):
-        """Fecha mensagem deixada pela consulta anterior, se houver."""
+    def _fechar_dialog_existente(self, garantir_frame=True) -> bool:
+        """Fecha mensagens visíveis deixadas pela consulta anterior.
 
-        self._garantir_frame_605()
+        Retorna False quando não conseguiu. Nesse caso a consulta não
+        pode prosseguir: a mensagem antiga seria lida como resposta da
+        consulta atual.
+        """
 
-        try:
-            dialogo = self.frame_605.locator(self.SEL_DIALOGO).first
+        if garantir_frame:
+            self._garantir_frame_605()
 
-            if dialogo.count() == 0:
-                return
+        # Poucas tentativas: se o clique não fechar, é melhor adiar a
+        # consulta do que ficar clicando repetidamente na mesma tela.
+        for _ in range(6):
 
             try:
-                texto = dialogo.inner_text().strip()
-            except Exception:
-                texto = ""
+                dialogos = self.frame_605.locator(self.SEL_DIALOGO)
+                total = dialogos.count()
 
-            print(
-                "[SSW 605] Fechando mensagem anterior:",
-                " ".join(texto.split()) or "(sem texto)",
-            )
+            except Exception as erro:
+                print(
+                    "[SSW 605] Não foi possível fechar a mensagem anterior:",
+                    repr(erro),
+                )
+                return False
 
-            self._fechar_dialogo(dialogo)
-            self.pagina_605.wait_for_timeout(500)
+            fechou_algum = False
 
-        except Exception as erro:
-            print(
-                "[SSW 605] Não foi possível fechar a mensagem anterior:",
-                repr(erro),
-            )
+            for indice in range(total):
+
+                dialogo = dialogos.nth(indice)
+
+                try:
+                    # Mensagem oculta é resto de DOM e _ler_dialogo a
+                    # ignora; não há por que clicar nela.
+                    if not dialogo.is_visible():
+                        continue
+
+                    texto = dialogo.inner_text().strip()
+
+                except Exception:
+                    continue
+
+                if not texto:
+                    continue
+
+                print(
+                    "[SSW 605] Fechando mensagem anterior:",
+                    " ".join(texto.split()),
+                )
+
+                self._fechar_dialogo(dialogo)
+                fechou_algum = True
+
+            if not fechou_algum:
+                return True
+
+            self.pagina_605.wait_for_timeout(300)
+
+        print(
+            "[SSW 605] Mensagem anterior continua visível; "
+            "consulta adiada para não usar resposta antiga."
+        )
+
+        return False
 
     # =========================================================
     # ESPERAR RESULTADO
@@ -1292,8 +1356,14 @@ class SSW605:
         self._garantir_pagina_605()
         self._garantir_frame_605()
 
-        # Fechar mensagem antiga.
-        self._fechar_dialog_existente()
+        # Fechar mensagem antiga. Se ela não fechar, esta consulta fica
+        # pendente: ler a mensagem anterior seria pior que repetir.
+        if not self._fechar_dialog_existente():
+            return {
+                "status": "erro_dialogo",
+                "mensagem": "a mensagem anterior não pôde ser fechada",
+                "arquivo": None,
+            }
 
         # Associar EDI + DATA antes do clique.
         self.edi_atual = str(edi)
